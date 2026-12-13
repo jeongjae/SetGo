@@ -48,7 +48,6 @@ describe('buildRecoveryInputs', () => {
     };
 
     const inputs = buildRecoveryInputs(dataset);
-    expect(inputs).toHaveLength(1);
     expect(inputs[0].muscleGroups).toContain('chest');
     expect(inputs[0].load).toBeGreaterThan(80);
     expect(inputs[0].load).toBeLessThan(120);
@@ -73,16 +72,74 @@ describe('buildRecoveryInputs', () => {
     expect(legs?.status).not.toBe('fatigued');
   });
 
-  it('ignores sessions that are not completed', () => {
+  it('includes in_progress sessions so fatigue appears during a workout', () => {
     const dataset: RecoveryDataset = {
       sessions: [session('s1', '2026-06-24', 'in_progress')],
+      workoutExercises: [workoutExercise('we1', 's1', 'curl')],
+      sets: [set('set1', 'we1', 20, 12)],
+      cardio: [],
+      exercises: [exercise('curl', 'biceps')],
+    };
+
+    const inputs = buildRecoveryInputs(dataset);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0].muscleGroups).toContain('biceps');
+  });
+
+  it('ignores skipped and planned sessions', () => {
+    const skipped: RecoveryDataset = {
+      sessions: [session('s1', '2026-06-24', 'skipped')],
       workoutExercises: [workoutExercise('we1', 's1', 'bench')],
       sets: [set('set1', 'we1', 100, 5)],
       cardio: [],
       exercises: [exercise('bench', 'chest')],
     };
+    const planned: RecoveryDataset = {
+      sessions: [session('s2', '2026-06-24', 'planned')],
+      workoutExercises: [workoutExercise('we2', 's2', 'bench')],
+      sets: [set('set2', 'we2', 100, 5)],
+      cardio: [],
+      exercises: [exercise('bench', 'chest')],
+    };
 
-    expect(buildRecoveryInputs(dataset)).toHaveLength(0);
+    expect(buildRecoveryInputs(skipped)).toHaveLength(0);
+    expect(buildRecoveryInputs(planned)).toHaveLength(0);
+  });
+
+  it('generates separate secondary inputs for compound exercises at reduced load', () => {
+    const dataset: RecoveryDataset = {
+      sessions: [session('s1', '2026-06-24', 'completed')],
+      workoutExercises: [workoutExercise('we1', 's1', 'bench')],
+      sets: [set('set1', 'we1', 100, 5)],
+      cardio: [],
+      exercises: [exercise('bench', 'chest', '벤치프레스')],
+    };
+
+    const inputs = buildRecoveryInputs(dataset);
+    // Primary input targets chest, secondary targets triceps+shoulder
+    expect(inputs).toHaveLength(2);
+    expect(inputs[0].muscleGroups).toContain('chest');
+    expect(inputs[0].muscleGroups).not.toContain('triceps');
+    expect(inputs[1].muscleGroups).toContain('triceps');
+    expect(inputs[1].muscleGroups).toContain('shoulder');
+    // Secondary load is a fraction (~35%) of primary
+    expect(inputs[1].load).toBeLessThan(inputs[0].load);
+    expect(inputs[1].load).toBeGreaterThan(inputs[0].load * 0.2);
+  });
+
+  it('does not generate secondary inputs for isolation exercises', () => {
+    const dataset: RecoveryDataset = {
+      sessions: [session('s1', '2026-06-24', 'completed')],
+      workoutExercises: [workoutExercise('we1', 's1', 'curl')],
+      sets: [set('set1', 'we1', 20, 12)],
+      cardio: [],
+      exercises: [exercise('curl', 'biceps', '바이셉 컬')],
+    };
+
+    const inputs = buildRecoveryInputs(dataset);
+    // Isolation exercise → only primary input, no secondary
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0].muscleGroups).toEqual(['biceps']);
   });
 
   it('produces cardio load from completed cardio records', () => {

@@ -1,5 +1,5 @@
-import { getExerciseCategories, getExerciseName } from './exercises';
-import { buildRecoverySnapshot, type RecoveryMuscleGroup, type RecoverySnapshot, type RecoveryStatus } from './recovery';
+import { getExerciseCategories, getExerciseName, inferExerciseProgressionStyle } from './exercises';
+import { buildRecoverySnapshot, type RecoveryLoadInput, type RecoveryMuscleGroup, type RecoverySnapshot, type RecoveryStatus } from './recovery';
 import {
   cardioRecoveryLoad,
   isHardSet,
@@ -242,12 +242,37 @@ export function toMuscleGroups(exercise: ExerciseMaster): MuscleGroup[] {
   return Array.from(new Set(mapped));
 }
 
+const COMPOUND_SECONDARY: Partial<Record<MuscleGroup, MuscleGroup[]>> = {
+  chest: ['triceps', 'shoulder'],
+  back: ['biceps'],
+  legs: ['core'],
+};
+
 export function toRecoveryMuscleGroups(exercise: ExerciseMaster): RecoveryMuscleGroup[] {
   const groups: RecoveryMuscleGroup[] = [...toMuscleGroups(exercise)];
   const categories = getExerciseCategories(exercise);
   if (categories.includes('cardio')) groups.push('cardio');
   if (groups.length === 0 && categories.includes('bodyweight')) groups.push('core');
   return Array.from(new Set(groups));
+}
+
+// Return secondary muscle groups for compound exercises (reduced fatigue signal).
+function secondaryMuscleGroups(
+  exercise: ExerciseMaster,
+  primaryGroups: RecoveryMuscleGroup[],
+): RecoveryMuscleGroup[] {
+  const style = inferExerciseProgressionStyle(exercise);
+  if (style !== 'compound') return [];
+  const secondaries: RecoveryMuscleGroup[] = [];
+  for (const group of primaryGroups) {
+    const secs = COMPOUND_SECONDARY[group as MuscleGroup];
+    if (secs) {
+      for (const sec of secs) {
+        if (!primaryGroups.includes(sec as RecoveryMuscleGroup)) secondaries.push(sec as RecoveryMuscleGroup);
+      }
+    }
+  }
+  return Array.from(new Set(secondaries));
 }
 
 export function statusForSets(sets: number, min: number, max: number): LoadStatus {
@@ -472,6 +497,15 @@ export function buildStats(
     .sort((a, b) => a.date.localeCompare(b.date));
   const completedSessionIds = new Set(completedSessions.map((session) => session.id));
   const completedWorkoutExercises = workoutExercises.filter((item) => completedSessionIds.has(item.sessionId));
+
+  // Recovery calculation includes in-progress sessions so that fatigue
+  // appears immediately as the user trains, not only after they end the session.
+  const recoverySessionIds = new Set(
+    sessions
+      .filter((session) => (session.status === 'completed' || session.status === 'in_progress') && session.isDemo !== true)
+      .map((session) => session.id),
+  );
+  const recoveryWorkoutExercises = workoutExercises.filter((item) => recoverySessionIds.has(item.sessionId));
   const currentPeriodSessions = completedSessions.filter(
     (session) => session.date >= currentPeriodStartKey && session.date <= todayKey,
   );
@@ -691,28 +725,45 @@ export function buildStats(
     };
   });
 
-  const strengthRecoveryInputs = completedWorkoutExercises.flatMap((workoutExercise) => {
+  const SECONDARY_LOAD_FRACTION = 0.35;
+
+  const strengthRecoveryInputs = recoveryWorkoutExercises.flatMap((workoutExercise) => {
     const session = sessionById.get(workoutExercise.sessionId);
     const exercise = exerciseById.get(workoutExercise.exerciseId);
     if (!session || !exercise) return [];
 
-    const groups = toRecoveryMuscleGroups(exercise);
-    if (groups.length === 0) return [];
+    const primaryGroups = toRecoveryMuscleGroups(exercise);
+    if (primaryGroups.length === 0) return [];
+    const secGroups = secondaryMuscleGroups(exercise, primaryGroups);
 
     const completedAt = session.endedAt ?? session.startedAt ?? `${session.date}T12:00:00`;
     return (setsByWorkoutExercise.get(workoutExercise.id) ?? [])
       .filter((set) => set.isCompleted)
-      .map((set) => ({
-        date: session.date,
-        completedAt,
-        muscleGroups: groups,
-        load: strengthSetRecoveryLoad(set),
-        isHard: isHardSet(set, exercise),
-        isWarmup: isWarmupSetForStats(set),
-        effortMultiplier: recoveryEffortMultiplier(set),
-      }));
+      .flatMap((set) => {
+        const baseLoad = strengthSetRecoveryLoad(set);
+        const primary: RecoveryLoadInput = {
+          date: session.date,
+          completedAt,
+          muscleGroups: primaryGroups,
+          load: baseLoad,
+          isHard: isHardSet(set, exercise),
+          isWarmup: isWarmupSetForStats(set),
+          effortMultiplier: recoveryEffortMultiplier(set),
+        };
+        if (secGroups.length === 0) return [primary];
+        const secondary: RecoveryLoadInput = {
+          date: session.date,
+          completedAt,
+          muscleGroups: secGroups,
+          load: Math.round(baseLoad * SECONDARY_LOAD_FRACTION),
+          isHard: isHardSet(set, exercise),
+          isWarmup: isWarmupSetForStats(set),
+          effortMultiplier: recoveryEffortMultiplier(set),
+        };
+        return [primary, secondary];
+      });
   });
-  const cardioRecoveryInputs = completedSessions.flatMap((session) => (
+  const cardioRecoveryInputs = sessions.filter((session) => recoverySessionIds.has(session.id)).flatMap((session) => (
     (cardioBySessionId.get(session.id) ?? [])
       .filter((record) => record.isDraft !== true)
       .map((record) => {

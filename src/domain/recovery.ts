@@ -124,15 +124,17 @@ export function buildRecoverySnapshot(inputs: RecoveryLoadInput[], options: Reco
     if (groups.length === 0) return;
 
     const completedAt = parseCompletedAt(input);
-    const sharedRawLoad = input.load / groups.length;
-    const sharedAdjustedLoad = sharedRawLoad * loadMultiplier(input);
-    const decayedLoad = calculateDecayedLoad(sharedAdjustedLoad, completedAt, asOf, dailyDecay);
+    // Use sqrt-based split so compound exercises still contribute meaningful
+    // fatigue to each muscle group instead of diluting to near-zero per group.
+    const groupLoad = input.load / Math.sqrt(groups.length);
+    const adjustedGroupLoad = groupLoad * loadMultiplier(input);
+    const decayedLoad = calculateDecayedLoad(adjustedGroupLoad, completedAt, asOf, dailyDecay);
 
     groups.forEach((group) => {
       const stat = byGroup.get(group);
       if (!stat) return;
-      stat.rawLoad += sharedRawLoad;
-      stat.adjustedLoad += sharedAdjustedLoad;
+      stat.rawLoad += groupLoad;
+      stat.adjustedLoad += adjustedGroupLoad;
       stat.decayedLoad += decayedLoad;
       if (!stat.lastTrainedAt || completedAt.getTime() > new Date(stat.lastTrainedAt).getTime()) {
         stat.lastTrainedAt = completedAt.toISOString();

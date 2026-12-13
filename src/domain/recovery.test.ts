@@ -39,14 +39,21 @@ describe('recovery model', () => {
       .toBeGreaterThan(work.groups.find((group) => group.group === 'legs')?.recoveryPercent ?? 0);
   });
 
-  it('splits compound exercise load across multiple groups', () => {
+  it('distributes compound exercise load via sqrt-based split', () => {
     const asOf = new Date('2026-06-24T12:00:00.000Z');
     const snapshot = buildRecoverySnapshot([
       { date: '2026-06-24', completedAt: asOf.toISOString(), muscleGroups: ['back', 'biceps'], load: 2000 },
     ], { asOf });
 
-    expect(snapshot.groups.find((group) => group.group === 'back')?.rawLoad).toBe(1000);
-    expect(snapshot.groups.find((group) => group.group === 'biceps')?.rawLoad).toBe(1000);
+    // sqrt(2) ≈ 1.414, so each group gets 2000 / 1.414 ≈ 1414
+    const backLoad = snapshot.groups.find((group) => group.group === 'back')?.rawLoad ?? 0;
+    const bicepsLoad = snapshot.groups.find((group) => group.group === 'biceps')?.rawLoad ?? 0;
+    expect(backLoad).toBeCloseTo(2000 / Math.sqrt(2), 0);
+    expect(bicepsLoad).toBeCloseTo(2000 / Math.sqrt(2), 0);
+    // Each group gets MORE than half (unlike equal split), reflecting
+    // that compound exercises meaningfully fatigue each involved muscle.
+    expect(backLoad).toBeGreaterThan(1000);
+    expect(bicepsLoad).toBeGreaterThan(1000);
   });
 
   it('lets a normal heavy lower-body day recover above the fatigue threshold after four days', () => {
