@@ -1,4 +1,6 @@
 import { Capacitor } from '@capacitor/core';
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { ChevronLeft, Copy, Download, Info, Upload } from 'lucide-react';
 import { type ChangeEvent, useEffect, useState } from 'react';
 import { ActivityCsvImportError, createActivityCsv, importActivityCsv, type ActivityCsvImportSummary } from '../db/activityCsv';
@@ -45,6 +47,22 @@ async function saveTextFile(
   mimeType: string,
   options: SaveFileOptions = {},
 ): Promise<'picked' | 'downloaded'> {
+  // On native iOS (Capacitor), write to cache then share via iOS share sheet.
+  // The <a download> fallback does not work inside WKWebView.
+  if (Capacitor.isNativePlatform()) {
+    const written = await Filesystem.writeFile({
+      path: filename,
+      data: contents,
+      directory: Directory.Cache,
+      encoding: Encoding.UTF8,
+    });
+    await Share.share({
+      title: filename,
+      url: written.uri,
+    });
+    return 'picked';
+  }
+
   const picker = window as SavePickerWindow;
   const preferPicker = options.preferPicker ?? true;
   const pickerMimeType = mimeType.split(';', 1)[0];
