@@ -94,7 +94,7 @@ jobs:
             exit 1
           fi
           xcodebuild -version
-          major="$(xcodebuild -version | head -n 1 | awk '{print $2}' | cut -d. -f1)"
+          major="$(xcodebuild -version | awk 'NR == 1 {print $2}' | cut -d. -f1)"
           if (( major < 26 )); then
             echo '::error::Capacitor 8 needs Xcode 26 or newer. Update the runner image.'
             exit 1
