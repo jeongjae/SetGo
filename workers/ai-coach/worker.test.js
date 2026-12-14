@@ -1,0 +1,58 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import worker from './worker.js';
+import { parseAiCoachResponse } from '../../src/domain/aiCoach';
+
+const env = { GEMINI_API_KEY: 'mock-secret' };
+const context = { locale: 'ko', day: 'test' };
+const request = () => new Request('https://example.test/coach', {
+  method: 'POST', body: JSON.stringify(context),
+});
+const note = {
+  action: 'keep_plan', confidence: 'high', summaryKo: '계획 유지',
+  summaryEn: 'Keep the plan', adjustments: [], warnings: [],
+};
+
+afterEach(() => vi.unstubAllGlobals());
+
+it('returns a Gemini coaching note compatible with the app', async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({
+    status: 'completed', model: 'gemini-4-hydrogen',
+    steps: [{ type: 'thought' }, { type: 'model_output', content: [{ type: 'text', text: JSON.stringify(note) }] }],
+  }));
+  vi.stubGlobal('fetch', fetch);
+  const response = await worker.fetch(request(), env);
+  expect(response.status).toBe(200);
+  expect(parseAiCoachResponse(await response.json())).toEqual(note);
+  const [url, options] = fetch.mock.calls[0];
+  expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/interactions');
+  expect(options.headers['x-goog-api-key']).toBe(env.GEMINI_API_KEY);
+  const body = JSON.parse(options.body);
+  expect(response.headers.get('X-SetGo-Model')).toBe('gemini-4-hydrogen');
+  expect(body.model).toBe('gemini-4-hydrogen');
+  expect(body.store).toBe(false);
+  expect(JSON.parse(body.input)).toEqual({ context });
+  expect(body.response_format.mime_type).toBe('application/json');
+});
+
+it.each([
+  new Response('mock-secret', { status: 403 }),
+  Response.json({ status: 'incomplete' }),
+  Response.json({ status: 'completed', model: 'other' }),
+  Response.json({ status: 'completed', model: 'gemini-4-hydrogen', steps: [
+    { type: 'model_output', content: [{ type: 'text', text: '{}' }] },
+  ] }),
+])('rejects unusable results without leaking upstream details or retrying', async upstream => {
+  const fetch = vi.fn().mockResolvedValue(upstream);
+  vi.stubGlobal('fetch', fetch);
+  const response = await worker.fetch(request(), env);
+  expect(response.status).toBe(502);
+  expect(await response.text()).not.toContain('mock-secret');
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('does not send context without a configured key', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  expect((await worker.fetch(request(), {})).status).toBe(500);
+  expect(fetch).not.toHaveBeenCalled();
+});

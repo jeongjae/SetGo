@@ -92,7 +92,7 @@ Rationale:
 | Success | `--sg-success` | `#34C759` | Completed, ready, in target |
 | Warning | `--sg-warning` | `#FF9500` | Deload, fatigue caution, high hard-set ratio |
 | Danger | `--sg-danger` | `#FF3B30` | Delete, skipped, injury/overload risk |
-| AI / coach | `--sg-ai` | `#5856D6` | Kimi coach, generated insight |
+| AI / coach | `--sg-ai` | `#5856D6` | AI coach, generated insight |
 | Running / cardio | `--sg-cardio` | `#007AFF` | Running plan, cardio progress |
 
 Decision: do not use teal as the default primary button everywhere. Use blue for universal app commands and teal for SetGo-specific training-plan commands where brand meaning helps.

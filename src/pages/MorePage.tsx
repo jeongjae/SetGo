@@ -157,10 +157,10 @@ export function MorePage({ onNavigate, onLocaleChanged }: MorePageProps) {
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sg-ai text-white">
               <Bot aria-hidden="true" size={17} />
             </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-sm font-bold text-sg-label">
-                {locale === 'ko' ? 'AI 코치' : 'AI Coach'}
-              </span>
+            <details className="min-w-0 flex-1">
+              <summary className="min-h-11 cursor-pointer py-2 text-sm font-bold text-sg-label">
+                {locale === 'ko' ? 'AI 코치 연결 설정' : 'AI Coach connection'}
+              </summary>
               <span className="mt-0.5 block text-xs font-semibold text-sg-tertiary-label">
                 {locale === 'ko'
                   ? 'Cloudflare Worker /coach 주소를 저장합니다.'
@@ -168,20 +168,21 @@ export function MorePage({ onNavigate, onLocaleChanged }: MorePageProps) {
               </span>
               <input
                 type="url"
+                aria-label={locale === 'ko' ? 'AI 코치 주소' : 'AI Coach endpoint'}
                 inputMode="url"
                 value={aiCoachEndpoint}
                 onChange={(event) => setAiCoachEndpoint(event.target.value)}
                 placeholder="https://...workers.dev/coach"
                 className="mt-2 min-h-9 w-full rounded-xl border border-sg-border bg-sg-surface px-3 text-xs font-semibold text-sg-label outline-none focus:border-sg-brand"
               />
-            </span>
-            <button
-              type="button"
-              onClick={handleSaveAiCoachEndpoint}
-              className="min-h-11 shrink-0 rounded-lg bg-sg-fill px-3 text-xs font-black text-sg-label"
-            >
-              {aiCoachSaved ? (locale === 'ko' ? '저장됨' : 'Saved') : t(locale, 'save')}
-            </button>
+              <button
+                type="button"
+                onClick={handleSaveAiCoachEndpoint}
+                className="mt-2 min-h-11 w-full rounded-lg bg-sg-fill px-3 text-xs font-black text-sg-label"
+              >
+                {aiCoachSaved ? (locale === 'ko' ? '저장됨' : 'Saved') : t(locale, 'save')}
+              </button>
+            </details>
           </div>
 
           <div className="ios-row flex w-full items-center gap-3 bg-sg-surface p-3.5 text-left">

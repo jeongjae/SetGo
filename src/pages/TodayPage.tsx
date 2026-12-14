@@ -1,4 +1,5 @@
-import { AlertTriangle, Dumbbell, Footprints, Play, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { AiCoachCard } from '../components/AiCoachCard';
+import { AlertTriangle, Dumbbell, Footprints, Play, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { IOSSegmentedControl } from '../components/IosPrimitives';
 import { db } from '../db/db';
@@ -495,7 +496,9 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
       setAiCoachResult(result);
       setAiCoachStatus('success');
     } catch (error) {
-      setAiCoachError(error instanceof Error ? error.message : String(error));
+      setAiCoachError(locale === 'ko'
+        ? '코칭을 불러오지 못했습니다. 연결 설정을 확인하고 다시 시도해 주세요.'
+        : 'Could not load coaching. Check your connection settings and try again.');
       setAiCoachStatus('error');
     }
   }
@@ -667,45 +670,6 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
                 </div>
               </div>
             ) : null}
-            <div className="hidden">
-              <div className="flex items-start gap-2">
-                <Sparkles aria-hidden="true" size={16} className="mt-0.5 shrink-0 text-[#5856D6]" />
-                <div className="min-w-0 flex-1">
-                  <p className="text-[13px] font-black leading-4 text-[#1C1C1E]">
-                    {locale === 'ko' ? 'Kimi AI 코치' : 'Kimi AI Coach'}
-                  </p>
-                  <p className="mt-1 text-[12px] font-semibold leading-4 text-[#6E6E73]">
-                    {aiCoachResult
-                      ? (locale === 'ko' ? aiCoachResult.summaryKo : aiCoachResult.summaryEn ?? aiCoachResult.summaryKo)
-                      : locale === 'ko'
-                        ? 'SetGo 추천을 바탕으로 오늘 코칭 메모를 생성합니다.'
-                        : 'Generate a coaching note from the SetGo recommendation.'}
-                  </p>
-                  {aiCoachResult?.warnings[0] ? (
-                    <p className="mt-1 text-[11px] font-bold leading-4 text-[#5856D6]">
-                      {locale === 'ko'
-                        ? aiCoachResult.warnings[0].messageKo
-                        : aiCoachResult.warnings[0].messageEn ?? aiCoachResult.warnings[0].messageKo}
-                    </p>
-                  ) : null}
-                  {aiCoachError ? (
-                    <p className="mt-1 text-[11px] font-bold leading-4 text-[#FF3B30]">{aiCoachError}</p>
-                  ) : null}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleRequestAiCoach()}
-                disabled={aiCoachStatus === 'loading'}
-                className="mt-2 min-h-11 w-full rounded-lg bg-[#5856D6] px-2 text-xs font-black text-white transition-all active:scale-95 disabled:opacity-50"
-              >
-                {aiCoachStatus === 'loading'
-                  ? (locale === 'ko' ? '코칭 생성 중...' : 'Generating...')
-                  : aiCoachResult
-                    ? (locale === 'ko' ? '다시 생성' : 'Regenerate')
-                    : (locale === 'ko' ? 'AI 코칭 받기' : 'Get AI coaching')}
-              </button>
-            </div>
             {plannedExerciseNames.length > 0 ? (
               <div className="mt-3 flex flex-wrap gap-1.5">
                 {plannedExerciseNames.slice(0, 4).map((exerciseName) => (
@@ -743,45 +707,13 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
             )}
           </div>
 
-          <div className="rounded-xl border border-[#5856D6]/15 bg-[#F4F3FF] px-3 py-2.5">
-            <div className="flex items-start gap-2">
-              <Sparkles aria-hidden="true" size={16} className="mt-0.5 shrink-0 text-sg-ai" />
-              <div className="min-w-0 flex-1">
-                <p className="text-[13px] font-black leading-4 text-sg-label">
-                  {locale === 'ko' ? 'Kimi AI 코치' : 'Kimi AI Coach'}
-                </p>
-                <p className="mt-1 text-[12px] font-semibold leading-4 text-sg-secondary-label">
-                  {aiCoachResult
-                    ? (locale === 'ko' ? aiCoachResult.summaryKo : aiCoachResult.summaryEn ?? aiCoachResult.summaryKo)
-                    : locale === 'ko'
-                      ? 'SetGo 추천을 바탕으로 오늘 코칭 메모를 생성합니다.'
-                      : 'Generate a coaching note from the SetGo recommendation.'}
-                </p>
-                {aiCoachResult?.warnings[0] ? (
-                  <p className="mt-1 text-[11px] font-bold leading-4 text-sg-ai">
-                    {locale === 'ko'
-                      ? aiCoachResult.warnings[0].messageKo
-                      : aiCoachResult.warnings[0].messageEn ?? aiCoachResult.warnings[0].messageKo}
-                  </p>
-                ) : null}
-                {aiCoachError ? (
-                  <p className="mt-1 text-[11px] font-bold leading-4 text-sg-danger">{aiCoachError}</p>
-                ) : null}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => void handleRequestAiCoach()}
-              disabled={aiCoachStatus === 'loading'}
-              className="mt-2 min-h-11 w-full rounded-lg bg-sg-ai px-2 text-xs font-black text-white transition-all active:scale-95 disabled:opacity-50"
-            >
-              {aiCoachStatus === 'loading'
-                ? (locale === 'ko' ? '코칭 생성 중...' : 'Generating...')
-                : aiCoachResult
-                  ? (locale === 'ko' ? '다시 생성' : 'Regenerate')
-                  : (locale === 'ko' ? 'AI 코칭 받기' : 'Get AI coaching')}
-            </button>
-          </div>
+          <AiCoachCard
+            locale={locale}
+            result={aiCoachResult}
+            loading={aiCoachStatus === 'loading'}
+            error={aiCoachError}
+            onRequest={handleRequestAiCoach}
+          />
 
           {cardioProgressPercent < 70 ? (
             <div className="rounded-xl border border-sg-separator bg-sg-fill px-3 py-2.5">

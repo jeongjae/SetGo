@@ -1,8 +1,13 @@
-name = "setgo-kimi-coach"
+# Supply the existing Worker name with --name to preserve installed clients' URLs.
 main = "worker.js"
 compatibility_date = "2026-07-01"
 
+keep_vars = true
+
+[placement]
+region = "gcp:asia-northeast3"
+
 [vars]
-KIMI_MODEL = "kimi-k2.6"
+GEMINI_MODEL = "gemini-4-hydrogen"
 # Set this to your deployed SetGo origin for stricter CORS, for example:
 # ALLOWED_ORIGIN = "https://jeongjae.github.io"
