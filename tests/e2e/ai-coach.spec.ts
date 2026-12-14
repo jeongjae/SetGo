@@ -44,6 +44,31 @@ for (const width of [375, 390, 427]) {
       await toggle.click();
       await expect(card.getByRole('listitem')).toHaveCount(0);
       expect(await clipped()).toBe(true);
+      const nav = page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button');
+      await nav.nth(4).click();
+      await expect(card).toHaveCount(0);
+      await nav.first().click();
+      await expect(summary).toBeVisible();
+      await page.reload();
+      await expect(summary).toBeVisible();
+      await page.evaluate(async () => {
+        const db = await new Promise<IDBDatabase>(resolve => {
+          const req = indexedDB.open('setgo');
+          req.onsuccess = () => resolve(req.result);
+        });
+        const tx = db.transaction(['workoutSessions', 'cardioRecords'], 'readwrite');
+        const d = new Date();
+        const date = [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
+        tx.objectStore('workoutSessions').put({ id:'cardio', entryKind:'running', date, status:'completed',
+          totalStrengthVolumeKg:0, startedAt:d.toISOString(), createdAt:d.toISOString(), updatedAt:d.toISOString() });
+        tx.objectStore('cardioRecords').put({ id:'run', sessionId:'cardio', isDraft:false, environment:'outdoor',
+          durationMinutes:20, distanceKm:2 });
+        await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); });
+        db.close();
+      });
+      await page.reload();
+      await expect(card.getByRole('button', { name: ko ? 'AI 코칭 받기' : 'Get AI coaching' })).toBeVisible();
+      await expect(summary).toHaveCount(0);
       expect(calls).toBe(1);
     });
   }

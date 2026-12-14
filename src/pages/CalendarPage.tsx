@@ -1,3 +1,6 @@
+import { useTodayKey } from '../utils/useTodayKey';
+import { loadForecast } from '../db/adaptivePlan';
+import { explanations, type Suggestion } from '../domain/adaptivePlan';
 import { Bed, ChevronLeft, ChevronRight, Dumbbell, Footprints, Play, Plus } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -157,7 +160,10 @@ export function CalendarPage({
   onNavigateToRoutines,
 }: CalendarPageProps) {
   const today = new Date();
-  const todayKey = formatDateKey(today);
+  const todayKey = useTodayKey();
+  const [forecast, setForecast] = useState<Suggestion[]>([]);
+  const [pending, setPending] = useState<{ value: string; date: string; after: Suggestion[] }>();
+  const [busy, setBusy] = useState(false);
   const [visibleMonth, setVisibleMonth] = useState(() => (
     monthFromDate(initialSelectedDateKey ? dateFromKey(initialSelectedDateKey) : today)
   ));
@@ -210,6 +216,8 @@ export function CalendarPage({
   }, [cardioRecords]);
 
   useEffect(() => {
+    let cancelled = false;
+    setPending(undefined);
     async function loadMonth() {
       const activeRoutine = await getActiveRoutine();
       const startKey = calendarDays[0]?.key ?? formatDateKey(visibleMonth);
@@ -266,9 +274,13 @@ export function CalendarPage({
           } satisfies CalendarPlan];
         });
 
+      const projected = await loadForecast(todayKey);
+      if (cancelled) return;
+      setForecast(projected);
       setRoutineDays(loadedRoutineDays);
       setOverridesByDate(overridesByDateMap);
-      setPlans(plannedDays);
+      const covered = new Set(projected.map(p => p.date));
+      setPlans([...plannedDays.filter(p => !covered.has(p.date)), ...projected]);
       setWorkoutSummaries(loadedWorkoutSummaries);
       setCardioRecords(loadedCardioRecords);
       setActiveRoutine(activeRoutine);
@@ -277,6 +289,7 @@ export function CalendarPage({
     }
 
     void loadMonth();
+    return () => { cancelled = true; };
   }, [calendarDays, reloadKey, todayKey, visibleMonth]);
 
   function changeMonth(direction: -1 | 1) {
@@ -284,6 +297,7 @@ export function CalendarPage({
   }
 
   function selectDate(dateKey: string) {
+    setPending(undefined);
     setSelectedDateKey(dateKey);
     onSelectedDateChange?.(dateKey);
   }
@@ -291,6 +305,21 @@ export function CalendarPage({
   function goToToday() {
     setVisibleMonth(monthFromDate(today));
     selectDate(todayKey);
+  }
+
+  const labelFor = (slot?: CalendarPlan) => slot?.routineDay
+    ? getRoutineDayDisplayName(slot.routineDay, locale) ?? slot.routineDay.name
+    : slot ? planKindLabel(slot.kind, locale) : '–';
+
+  async function previewChange(value: string) {
+    setBusy(true);
+    try {
+      const after = await loadForecast(todayKey, {
+        date: selectedDateKey, kind: value === '__cycle' ? undefined : value.startsWith('routine:') ? 'routine' : value as WorkoutPlanKind,
+        routineDayId: value.startsWith('routine:') ? value.slice(8) : undefined,
+      });
+      setPending({ value, date: selectedDateKey, after });
+    } finally { setBusy(false); }
   }
 
   async function handlePlanChange(value: string) {
@@ -304,6 +333,7 @@ export function CalendarPage({
       await saveCalendarPlanOverride(selectedDateKey, 'routine', value.replace(/^routine:/, ''));
     }
 
+    setPending(undefined);
     setReloadKey((current) => current + 1);
   }
 
@@ -356,22 +386,18 @@ export function CalendarPage({
     return locale === 'ko' ? '\uC77C\uC815 \uB610\uB294 \uC0AC\uC774\uD074\uC774 \uC544\uC9C1 \uC124\uC815\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4.' : 'No schedule or cycle set yet.';
   };
 
+  const projectedDay = forecast.find(p => p.date === selectedDateKey);
   const selectedOverride = overridesByDate[selectedDateKey];
   const selectedPlan = plansByDate[selectedDateKey];
   const canEditSelectedPlan = canEditCalendarPlan(selectedDateKey, todayKey);
   const canAddSelectedDateWorkout = selectedDateKey <= todayKey;
   const selectedWorkoutSummaries = workoutSummariesByDate[selectedDateKey] ?? [];
   const selectedRoutineDayForStart = selectedPlan?.kind === 'routine' ? selectedPlan.routineDay : undefined;
-  const selectedCyclePlanValue = selectedPlan
-    ? selectedPlan.kind === 'routine'
-      ? `routine:${selectedPlan.routineDay?.id ?? ''}`
-      : selectedPlan.kind
-    : '__none';
   const selectedPlanValue = selectedOverride
     ? getOverrideKind(selectedOverride) === 'routine'
         ? `routine:${selectedOverride.routineDayId ?? ''}`
         : getOverrideKind(selectedOverride)
-    : selectedCyclePlanValue;
+    : '__cycle';
 
   return (
     <section className="ios-page">
@@ -538,11 +564,21 @@ export function CalendarPage({
           ) : null}
         </div>
         
+        {projectedDay && activeRoutine && (
+          <div className="rounded-xl bg-sg-fill p-3 text-xs leading-5">
+            <p className="font-bold">{projectedDay.fixed ? (locale === 'ko' ? '직접 지정' : 'Fixed') : (locale === 'ko' ? '자동 추천' : 'Suggested')} · {labelFor(projectedDay)}</p>
+            <p>{explanations[projectedDay.why][locale === 'ko' ? 0 : 1]}</p>
+          </div>
+        )}
         {canEditSelectedPlan ? (
           <div className="space-y-2.5">
             <p className="block text-xs font-bold text-[#6E6E73]">
               {locale === 'ko' ? '이 날짜의 운동계획 수정' : 'Modify plan for this date'}
             </p>
+            {activeRoutine && <p className="text-xs leading-5 text-sg-secondary-label">
+              {locale === 'ko' ? '오늘부터 14일간 자동 조정합니다. 직접 지정한 날은 고정되며 이후 날짜는 바로 저장됩니다.'
+                : 'The next 14 days adjust around fixed dates. Changes beyond that window save immediately.'}
+            </p>}
             {!activeRoutine ? (
               <div className="rounded-xl border border-dashed border-[#D1D1D6] p-3 text-center space-y-2.5 bg-white">
                 <p className="text-xs text-[#8E8E93] font-bold leading-normal">
@@ -563,7 +599,7 @@ export function CalendarPage({
             ) : (
               <div className="flex flex-wrap gap-1.5">
                 {[
-                  { value: '__cycle', label: locale === 'ko' ? '\uC0AC\uC774\uD074 \uB530\uB974\uAE30' : 'Follow Cycle', colorClass: 'border-[#D1D1D6] bg-white text-[#6E6E73] hover:bg-[#F2F2F7]' },
+                  { value: '__cycle', label: locale === 'ko' ? '자동 계획' : 'Automatic', colorClass: 'border-[#D1D1D6] bg-white text-[#6E6E73] hover:bg-[#F2F2F7]' },
                   { value: 'rest', label: t(locale, 'rest'), colorClass: 'border-[#D1D1D6] bg-white text-[#6E6E73] hover:bg-[#F2F2F7]' },
                   { value: 'running', label: locale === 'ko' ? '\uB7EC\uB2DD' : 'Running', colorClass: 'border-[#007AFF]/20 bg-[#007AFF]/5 text-[#007AFF] hover:bg-[#007AFF]/15' },
                   { value: 'free', label: locale === 'ko' ? '\uC790\uC720' : 'Free', colorClass: 'border-[#5856D6]/20 bg-[#5856D6]/5 text-[#5856D6] hover:bg-[#5856D6]/15' },
@@ -573,12 +609,16 @@ export function CalendarPage({
                     colorClass: 'border-[#2EC4B6]/20 bg-[#2EC4B6]/5 text-[#159A91] hover:bg-[#2EC4B6]/15'
                   }))
                 ].map((opt) => {
-                  const active = selectedPlanValue === opt.value;
+                  const active = (pending?.date === selectedDateKey ? pending.value : selectedPlanValue) === opt.value;
                   return (
                     <button
                       key={opt.value}
                       type="button"
-                      onClick={() => void handlePlanChange(opt.value)}
+                      disabled={busy}
+                      onClick={() => {
+                        if (projectedDay) void previewChange(opt.value);
+                        else void handlePlanChange(opt.value);
+                      }}
                       className={`min-h-10 px-3.5 py-1.5 rounded-xl border text-xs font-bold transition-all active:scale-95 ${
                         active
                           ? 'border-transparent bg-[#2EC4B6] text-white shadow-[0_8px_18px_rgba(46,196,182,0.22)]'
@@ -589,6 +629,20 @@ export function CalendarPage({
                     </button>
                   );
                 })}
+              </div>
+            )}
+            {pending && pending.date === selectedDateKey && (
+              <div className="space-y-2 rounded-xl border border-sg-brand p-3 text-xs">
+                <strong>{locale === 'ko' ? '14일 계획 변경 미리보기' : '14-day plan changes'}</strong>
+                {pending.after.map((slot, i) => {
+                  const before = forecast[i];
+                  if (slot.date !== pending.date && before?.kind === slot.kind && before?.routineDay?.id === slot.routineDay?.id) return null;
+                  return <p key={slot.date}>{slot.date.slice(5)} · {labelFor(before)} → {labelFor(slot)} {slot.fixed ? (locale === 'ko' ? '(고정)' : '(fixed)') : ''}</p>;
+                })}
+                <div className="flex gap-2">
+                  <button type="button" className="ios-button-secondary min-h-11 flex-1" onClick={() => setPending(undefined)}>{locale === 'ko' ? '취소' : 'Cancel'}</button>
+                  <button type="button" className="ios-button-primary min-h-11 flex-1" disabled={busy} onClick={() => void handlePlanChange(pending.value)}>{locale === 'ko' ? '일정 저장' : 'Save plan'}</button>
+                </div>
               </div>
             )}
           </div>

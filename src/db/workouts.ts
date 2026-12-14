@@ -3,7 +3,9 @@ import { getActiveRoutine, getRoutineScheduleForDate, getSuggestedCyclePlanItem 
 import type { CardioRecord, ExerciseMaster, RoutineCyclePlanItem, RoutineDay, RoutineExercisePlan, WorkoutExercise, WorkoutRecommendationExerciseTarget, WorkoutRecommendationSnapshot, WorkoutSession, WorkoutSessionKind, WorkoutSet } from '../types';
 import { formatDateKey, getTimeBand } from '../utils/date';
 import { calculateAverageSpeedKmh, calculateExerciseVolumeKg, calculateSessionStrengthVolumeKg } from '../domain/volume';
-import { isWarmupOnlyExercise } from '../domain/exercises';
+import { isWarmupOnlyExercise, inferExerciseProgressionStyle } from '../domain/exercises';
+import { adjustForFatigue } from '../domain/sessionAdjustment';
+import { phase } from '../domain/adaptivePlan';
 import { buildStats, toRecoveryMuscleGroups } from '../domain/stats';
 import { recommendExerciseTarget, type ExerciseTargetRecommendation, type RecentExerciseSession, type TrainingGoal } from '../domain/recommendations';
 import type { RecoverySnapshot } from '../domain/recovery';
@@ -290,7 +292,7 @@ export async function getOrCreateWorkoutForDate(
 
   await clearWorkoutSessionRecords(session.id);
   await db.workoutSessions.put(session);
-  await seedWorkoutExercisesFromRoutineDay(session.id, routineDay?.id);
+  await seedWorkoutExercisesFromRoutineDay(session.id, routineDay?.id, options.recommendationSnapshot?.exerciseTargets);
   if (shouldSeedRunning) {
     await ensureRunningDraft(session.id);
   }
@@ -450,6 +452,7 @@ async function getRecentExerciseSessions(
   const recentCandidates = candidates
     .filter((candidate): candidate is { session: WorkoutSession; sets: WorkoutSet[] } => (
       candidate.session !== undefined
+      && !candidate.session.isDemo
       && candidate.session.status === 'completed'
       && candidate.session.startedAt !== undefined
       && candidate.session.startedAt < currentStartedAt
@@ -470,7 +473,7 @@ async function getRecentExerciseSessions(
     return {
       date: candidate.date,
       family: routineDay?.family,
-      intensityPhase: routineDay?.intensityPhase,
+      intensityPhase: routineDay && phase(routineDay),
       sets: candidate.sets,
     };
   }));
@@ -489,7 +492,7 @@ async function getPlanRecommendation(
     recentSessions,
     exercise,
     currentFamily: routineDay?.family,
-    currentPhase: routineDay?.intensityPhase,
+    currentPhase: routineDay && phase(routineDay),
     globalGoal: getStoredTrainingGoal(),
     recoveryPercent: recoveryPercentForExercise(exercise, recoverySnapshot),
   });
@@ -505,6 +508,9 @@ async function getTargetRecommendationForWorkoutExercise(
   recoverySnapshot?: RecoverySnapshot,
 ): Promise<ExerciseTargetRecommendation> {
   const firstSet = currentSets[0];
+  const accepted = session.recommendationSnapshot?.exerciseTargets?.find(t =>
+    t.exerciseId === exercise.id && t.reason.startsWith('Session adjustment:'));
+  if (accepted) return { ...accepted, targetRepMin: accepted.targetRepMin ?? accepted.reps, targetRepMax: accepted.targetRepMax ?? accepted.reps };
   const fallbackPlan: RoutineExercisePlan = {
     id: `${workoutExercise.id}_target_plan`,
     routineDayId: session.routineDayId ?? '',
@@ -520,7 +526,29 @@ async function getTargetRecommendationForWorkoutExercise(
   return getPlanRecommendation(session.id, routinePlan ?? fallbackPlan, exercise, routineDay, recoverySnapshot);
 }
 
-async function seedWorkoutExercisesFromRoutineDay(sessionId: string, routineDayId?: string): Promise<void> {
+export async function previewSession(day: RoutineDay, plans: RoutineExercisePlan[], snapshot: RecoverySnapshot) {
+  const rows = await Promise.all(plans.map(async plan => {
+    const exercise = await db.exercises.get(plan.exerciseId);
+    if (!exercise || isWarmupOnlyExercise(exercise)) return undefined;
+    const recent = await getRecentExerciseSessions('preview', plan.exerciseId);
+    const recovery = recoveryPercentForExercise(exercise, snapshot);
+    const base = recommendExerciseTarget({ plan, exercise, recentSessions: recent, currentFamily: day.family,
+      currentPhase: phase(day), globalGoal: getStoredTrainingGoal(), recoveryPercent: recovery });
+    const style = plan.progressionStyle ?? inferExerciseProgressionStyle(exercise);
+    const { target, adjusted } = adjustForFatigue(base, recent, recovery,
+      style === 'bodyweight' ? 0 : resolveWeightIncrementKg(exercise, plan));
+    const accepted: WorkoutRecommendationExerciseTarget = {
+      ...target, planId: plan.id, exerciseId: exercise.id, weightKg: target.weightKg ?? 0,
+      reason: 'Session adjustment: ' + target.reason,
+    };
+    return { exercise, base, accepted, adjusted, recovery, optional: style === 'isolation' && (recovery ?? 100) < 40 };
+  }));
+  const work = rows.filter(row => row !== undefined);
+  const omit = work.length > 1 ? work.map(row => row.optional).lastIndexOf(true) : -1;
+  return work.map((row, i) => ({ ...row, omit: i === omit }));
+}
+
+async function seedWorkoutExercisesFromRoutineDay(sessionId: string, routineDayId?: string, accepted?: WorkoutRecommendationExerciseTarget[]): Promise<void> {
   if (!routineDayId) return;
 
   const plans = await db.routineExercisePlans.where('routineDayId').equals(routineDayId).sortBy('order');
@@ -536,7 +564,13 @@ async function seedWorkoutExercisesFromRoutineDay(sessionId: string, routineDayI
     plans.map((plan, index) => getPlanRecommendation(sessionId, plan, planExercises[index], routineDay, recoverySnapshot)),
   );
   const recommendationByPlanId = new Map(plans.map((plan, index) => [plan.id, recommendations[index]]));
-  const seed = createWorkoutExerciseSeed(sessionId, plans, exerciseById, recommendationByPlanId);
+  const selected = accepted?.filter(t => plans.some(p => p.id === t.planId && p.exerciseId === t.exerciseId)) ?? [];
+  for (const t of selected) recommendationByPlanId.set(t.planId, {
+    ...t, targetRepMin: t.targetRepMin ?? t.reps, targetRepMax: t.targetRepMax ?? t.reps,
+  });
+  const included = selected.length ? plans.filter(p => isWarmupOnlyExercise(exerciseById.get(p.exerciseId))
+    || selected.some(t => t.planId === p.id)) : plans;
+  const seed = createWorkoutExerciseSeed(sessionId, included, exerciseById, recommendationByPlanId);
 
   await db.transaction('rw', db.workoutSessions, db.workoutExercises, db.workoutSets, async () => {
     await db.workoutExercises.bulkPut(seed.workoutExercises);

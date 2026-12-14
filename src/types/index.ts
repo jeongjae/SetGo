@@ -28,6 +28,7 @@ export type WorkoutExerciseStatus = 'planned' | 'completed' | 'skipped';
 export type WorkoutPlanKind = 'routine' | 'rest' | 'running' | 'free';
 export type WorkoutSessionKind = 'planned' | 'running' | 'free';
 export type WorkoutRecommendationSource =
+  | 'adaptive'
   | 'override'
   | 'cycle'
   | 'weekly-schedule'
@@ -36,6 +37,7 @@ export type WorkoutRecommendationSource =
   | 'rest'
   | 'fallback';
 export type WorkoutRecommendationReason =
+  | 'adaptivePlan'
   | 'manualOverride'
   | 'cycleRoutine'
   | 'weeklyRoutine'

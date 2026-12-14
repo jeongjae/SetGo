@@ -10,6 +10,8 @@ export type AiCoachContext = {
   today: string;
   activeRoutineName?: string;
   recommendation?: {
+    kind?: string;
+    explanation?: string;
     label: string;
     reason: string;
     source: string;
@@ -20,6 +22,9 @@ export type AiCoachContext = {
     intensityPhase?: string;
   };
   plannedExercises: string[];
+  recentTraining?: Array<{ date: string; day?: string }>;
+  fixedRestDates?: string[];
+  targets?: Array<{ name: string; weightKg?: number; reps: number; sets: number; rir?: number; recovery?: number }>;
   recoveryWarning?: string;
   stats: Pick<StatsView, 'workoutDays' | 'totalVolumeKg' | 'totalSets' | 'hardSets' | 'hardSetRatio' | 'analysisComment' | 'nextWeekSuggestions'> & {
     recovery: Pick<StatsView['recovery'], 'averageRecoveryPercent' | 'readinessStatus'>;

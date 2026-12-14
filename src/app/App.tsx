@@ -265,6 +265,7 @@ export function App() {
           : view === 'workout'
             ? <WorkoutPage mode={workoutMode} sessionId={activeWorkoutSessionId} onBack={handleWorkoutBack} onCompleted={handleWorkoutCompleted} onSkipped={handleWorkoutSkipped} />
             : <TodayPage
+              onCalendar={() => handleNavigate('calendar')}
               refreshKey={refreshKey}
               onStartWorkout={(routineDayId, sessionId, createNew, kind, recommendationSnapshot) => void handleStartWorkout(routineDayId, undefined, sessionId, createNew, kind, recommendationSnapshot)}
             />;

@@ -30,8 +30,21 @@ it('returns a Gemini coaching note compatible with the app', async () => {
   expect(response.headers.get('X-SetGo-Model')).toBe('gemini-4-hydrogen');
   expect(body.model).toBe('gemini-4-hydrogen');
   expect(body.store).toBe(false);
+  expect(body.system_instruction).toContain('Count distinct dates');
+  expect(body.system_instruction).toContain('return action rest');
   expect(JSON.parse(body.input)).toEqual({ context });
   expect(body.response_format.mime_type).toBe('application/json');
+});
+
+it('rejects a workout on a recommended rest day', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+    status: 'completed', model: 'gemini-4-hydrogen',
+    steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify(note) }] }],
+  })));
+  const response = await worker.fetch(new Request('https://example.test/coach', {
+    method: 'POST', body: JSON.stringify({ recommendation: { kind: 'rest' } }),
+  }), env);
+  expect(response.status).toBe(502);
 });
 
 it.each([

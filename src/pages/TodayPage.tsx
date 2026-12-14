@@ -1,3 +1,10 @@
+import { useTodayKey } from '../utils/useTodayKey';
+import { coachActivity } from '../db/coachActivity';
+import { readCoach, saveCoach } from '../domain/coachCache';
+import { loadForecast } from '../db/adaptivePlan';
+import { explanations, phase, shiftDate, type Suggestion } from '../domain/adaptivePlan';
+import { SessionPreview, type Preview } from '../components/SessionPreview';
+import { previewSession } from '../db/workouts';
 import { AiCoachCard } from '../components/AiCoachCard';
 import { AlertTriangle, Dumbbell, Footprints, Play, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -5,7 +12,6 @@ import { IOSSegmentedControl } from '../components/IosPrimitives';
 import { db } from '../db/db';
 import {
   getActiveRoutineDays,
-  getNextPlannedRoutineDayAfterDate,
   getRoutineDayDisplayName,
   getRoutineScheduleForDate,
 } from '../db/routines';
@@ -41,6 +47,7 @@ import type { CardioRecord, Routine, RoutineDay, WorkoutRecommendationSnapshot, 
 import { formatDateKey } from '../utils/date';
 
 type TodayPageProps = {
+  onCalendar?: () => void;
   refreshKey: number;
   onStartWorkout: (routineDayId?: string, sessionId?: string, createNew?: boolean, kind?: WorkoutSessionKind, recommendationSnapshot?: WorkoutRecommendationSnapshot) => void;
 };
@@ -169,7 +176,7 @@ export function summarizeRunningRecordsForTodayCard(
   return `${distanceKm.toFixed(1)} km / ${minutes} ${minuteLabel}`;
 }
 
-export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
+export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageProps) {
   const [activeRoutine, setActiveRoutine] = useState<Routine | undefined>();
   const [routineDays, setRoutineDays] = useState<RoutineDay[]>([]);
   const [inProgressSession, setInProgressSession] = useState<WorkoutSession | undefined>();
@@ -193,6 +200,22 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
   const [aiCoachResult, setAiCoachResult] = useState<AiCoachResponse | undefined>();
   const [aiCoachError, setAiCoachError] = useState<string | undefined>();
 
+  const todayKey = useTodayKey();
+  const [forecast, setForecast] = useState<Suggestion[]>([]);
+  const [preview, setPreview] = useState<Preview>([]);
+  const [applyPreview, setApplyPreview] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setAiCoachResult(undefined);
+    setAiCoachError(undefined);
+    setAiCoachStatus('idle');
+    void coachActivity(todayKey).then(stamp => {
+      if (cancelled) return;
+      setAiCoachResult(readCoach(stamp));
+    });
+    return () => { cancelled = true; };
+  }, [todayKey, refreshKey, reloadKey]);
+
   const CARDIO_WEEKLY_TARGET_MINUTES = 60;
   const cardioProgressPercent = Math.min(100, Math.round((weeklyCardioMinutes / CARDIO_WEEKLY_TARGET_MINUTES) * 100));
 
@@ -201,7 +224,7 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
     month: 'long',
     day: 'numeric',
     year: 'numeric',
-  }).format(new Date()), [locale]);
+  }).format(new Date()), [locale, todayKey]);
 
   useEffect(() => {
     if (showDeloadToast) {
@@ -211,34 +234,34 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
   }, [showDeloadToast]);
 
   useEffect(() => {
+    let cancelled = false;
     async function load() {
       try {
         await seedDefaultExercises();
-        const [routine, days, todaySchedule, nextDay, todayWorkout, recentWorkouts, todayWorkouts] = await Promise.all([
+        const [routine, days, baseSchedule, suggestions, todayWorkout, recentWorkouts, todayWorkouts] = await Promise.all([
           db.routines.filter((routineRecord) => routineRecord.isActive).first(),
           getActiveRoutineDays(),
           getRoutineScheduleForDate(),
-          getNextPlannedRoutineDayAfterDate(),
+          loadForecast(todayKey),
           getTodayWorkout(),
           getRecentWorkoutSummaries(10),
           getWorkoutSummariesForDate(formatDateKey(new Date())),
         ]);
 
+        if (cancelled) return;
+        setForecast(suggestions);
+        const currentPlan = suggestions[0];
+        const todaySchedule = currentPlan ? {
+          ...baseSchedule, kind: currentPlan.kind, isRestDay: currentPlan.kind === 'rest', routineDay: currentPlan.routineDay,
+        } : baseSchedule;
+        const nextDay = suggestions.slice(1).find(slot => slot.kind === 'routine')?.routineDay;
         setActiveRoutine(routine);
         setRoutineDays(days);
         setInProgressSession(todayWorkout?.session);
         setTodayRoutineDay(todaySchedule.routineDay);
         setNextRoutineDay(nextDay);
-        const makeUpRoutineDay = recentWorkouts.find((summary) => (
-          summary.session.status === 'skipped'
-          && summary.session.entryKind !== 'running'
-          && summary.session.entryKind !== 'free'
-          && summary.routineDay
-        ))?.routineDay;
         const recommendation = buildDailyWorkoutRecommendation({
           schedule: todaySchedule,
-          nextRoutineDay: nextDay,
-          makeUpRoutineDay,
           hasActiveRoutine: Boolean(routine),
           freeWorkoutLabel: t(locale, 'freeWorkout'),
           runningLabel: locale === 'ko' ? '러닝' : 'Running',
@@ -246,6 +269,13 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
           noRoutineDayLabel: t(locale, 'noRoutineDayPlanned'),
           getRoutineDayLabel: (routineDay) => getRoutineDayDisplayName(routineDay, locale),
         });
+        if (currentPlan?.fixed) {
+          recommendation.reason = 'manualOverride';
+          recommendation.source = 'override';
+        } else if (currentPlan && currentPlan.why !== 'schedule') {
+          recommendation.reason = 'adaptivePlan';
+          recommendation.source = 'adaptive';
+        }
         setDailyRecommendation(recommendation);
 
         const seenRoutineDayIds = new Set<string>();
@@ -268,20 +298,8 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
         setIsTodayRestDay(todaySchedule.isRestDay);
         setIsTodayRunningPlan(todaySchedule.kind === 'running');
         setTodayInProgressWorkouts(todayWorkouts.filter((summary) => summary.session.status === 'in_progress'));
-        setSelectedWorkoutKind((current) => (
-          todayWorkout?.session.entryKind
-            ?? (current === 'planned' ? recommendation.sessionKind : current)
-        ));
-        setSelectedRoutineDayId((current) => {
-          const scheduledRoutineDayId = todaySchedule.kind === 'routine' && !todaySchedule.isRestDay
-            ? todaySchedule.routineDay?.id
-            : undefined;
-
-          return todayWorkout?.session.routineDayId
-            ?? scheduledRoutineDayId
-            ?? recommendation.routineDay?.id
-            ?? (days.some((day) => day.id === current) ? current : undefined);
-        });
+        setSelectedWorkoutKind(todayWorkout?.session.entryKind ?? recommendation.sessionKind);
+        setSelectedRoutineDayId(todayWorkout?.session.routineDayId ?? recommendation.routineDay?.id);
 
         // 1. Calculate weekly completed cardio minutes (last 7 days)
         const oneWeekAgo = new Date();
@@ -347,9 +365,13 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
     }
 
     void load();
-  }, [refreshKey, reloadKey]);
+    return () => { cancelled = true; };
+  }, [refreshKey, reloadKey, todayKey]);
 
   useEffect(() => {
+    let cancelled = false;
+    setPreview([]);
+    setApplyPreview(false);
     async function loadPlannedExercises() {
       if (selectedWorkoutKind !== 'planned' || !selectedRoutineDayId) {
         setPlannedExerciseNames([]);
@@ -360,6 +382,7 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
       const plans = await db.routineExercisePlans.where('routineDayId').equals(selectedRoutineDayId).sortBy('order');
       const exercises = (await Promise.all(plans.map((plan) => db.exercises.get(plan.exerciseId))))
         .filter((exercise): exercise is NonNullable<typeof exercise> => exercise !== undefined);
+      if (cancelled) return;
       setPlannedExerciseNames(exercises.map((exercise) => getExerciseName(exercise, locale)));
 
       // Warn when the planned day targets muscle groups that are still fatigued.
@@ -369,6 +392,13 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
         return;
       }
       const snapshot = await loadRecoverySnapshot();
+      if (cancelled) return;
+      const day = routineDays.find(d => d.id === selectedRoutineDayId);
+      if (day && !inProgressSession && day.intensityPhase !== 'deload' && day.intensityPhase !== 'cardio') {
+        void previewSession(day, plans, snapshot).then(rows => {
+          if (!cancelled) setPreview(rows);
+        }).catch(() => { if (!cancelled) setPreview([]); });
+      }
       const fatigued = recoveryWarningGroups(snapshot, plannedGroups);
       if (fatigued.length === 0) {
         setRecoveryWarning(undefined);
@@ -379,7 +409,8 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
     }
 
     void loadPlannedExercises();
-  }, [locale, selectedRoutineDayId, selectedWorkoutKind, refreshKey, reloadKey]);
+    return () => { cancelled = true; };
+  }, [routineDays, inProgressSession, todayKey, locale, selectedRoutineDayId, selectedWorkoutKind, refreshKey, reloadKey]);
 
   const selectedRoutineDay = routineDays.find((routineDay) => routineDay.id === selectedRoutineDayId);
   const selectedKindLabel = selectedWorkoutKind === 'running'
@@ -415,19 +446,22 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
     : locale === 'ko' ? `${selectedWorkoutLabel} 시작` : `Start ${selectedWorkoutLabel}`;
   const shouldShowDeloadRecommendation = Boolean(
     deloadRecommendation
+    && preview.length && !inProgressSession
     && selectedWorkoutKind === 'planned'
     && selectedRoutineDay
     && selectedRoutineDay.intensityPhase !== 'deload',
   );
 
-  async function handleApplyDeloadRecommendation() {
-    const targetDay = selectedRoutineDay ?? todayRoutineDay ?? dailyRecommendation?.routineDay;
-    if (!targetDay) return;
-
-    await db.routineDays.update(targetDay.id, { intensityPhase: 'deload' });
+  function handleApplyDeloadRecommendation() {
+    if (!deloadRecommendation) return;
+    const fraction = 1 - deloadRecommendation.suggestedSetReductionPct / 100;
+    setPreview(rows => rows.map(row => ({
+      ...row, adjusted: true, omit: false,
+      accepted: { ...row.accepted, sets: Math.max(1, Math.round(row.base.sets * fraction)),
+        rir: Math.max(4, row.accepted.rir ?? 0), reason: 'Session adjustment: deload' },
+    })));
+    setApplyPreview(true);
     setDeloadRecommendation(undefined);
-    setShowDeloadToast(true);
-    setReloadKey((current) => current + 1);
   }
 
   function handleDismissDeloadRecommendation() {
@@ -449,6 +483,7 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
     setAiCoachStatus('loading');
     setAiCoachError(undefined);
     try {
+      const stamp = await coachActivity(todayKey);
       const [sessions, workoutExercises, workoutSets, exercises, cardioRecords] = await Promise.all([
         db.workoutSessions.toArray(),
         db.workoutExercises.toArray(),
@@ -463,18 +498,31 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
         activeRoutineName,
         recommendation: dailyRecommendation ? {
           label: dailyRecommendation.label,
-          reason: dailyRecommendation.reason,
+          reason: forecast[0]?.why ?? dailyRecommendation.reason,
+          explanation: forecast[0] ? explanations[forecast[0].why][locale === 'ko' ? 0 : 1] : undefined,
+          kind: dailyRecommendation.kind,
           source: dailyRecommendation.source,
           confidence: dailyRecommendation.confidence,
         } : undefined,
-        selectedRoutineDay: selectedRoutineDay ? {
+        selectedRoutineDay: selectedWorkoutKind === 'planned' && selectedRoutineDay ? {
           name: getRoutineDayDisplayName(selectedRoutineDay, locale) ?? selectedRoutineDay.name,
-          intensityPhase: selectedRoutineDay.intensityPhase,
+          intensityPhase: phase(selectedRoutineDay),
         } : undefined,
-        plannedExercises: plannedExerciseNames,
+        plannedExercises: selectedWorkoutKind === 'planned'
+          ? plannedExerciseNames.filter(name => !applyPreview || !preview.some(p => p.omit && getExerciseName(p.exercise, locale) === name)) : [],
+        recentTraining: sessions.filter(s => !s.isDemo && s.status === 'completed' && s.date <= todayKey)
+          .sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8)
+          .map(s => ({ date: s.date, day: routineDays.find(d => d.id === s.routineDayId)?.name ?? s.entryKind })),
+        fixedRestDates: forecast.filter(d => d.fixed && d.kind === 'rest').map(d => d.date),
+        targets: preview.filter(p => selectedWorkoutKind === 'planned' && !(applyPreview && p.omit)).map(p => {
+          const target = applyPreview ? p.accepted : p.base;
+          return { name: getExerciseName(p.exercise, locale), weightKg: target.weightKg, reps: target.reps,
+            sets: target.sets, rir: target.rir, recovery: p.recovery };
+        }),
         recoveryWarning,
         stats: {
-          workoutDays: stats.workoutDays,
+          workoutDays: new Set(sessions.filter(s => !s.isDemo && s.status === 'completed'
+            && s.date >= shiftDate(todayKey, -6) && s.date <= todayKey).map(s => s.date)).size,
           totalVolumeKg: stats.totalVolumeKg,
           totalSets: stats.totalSets,
           hardSets: stats.hardSets,
@@ -493,6 +541,11 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
           reasons: deloadRecommendation.reasons,
         } : undefined,
       });
+      if (todayKey !== formatDateKey(new Date()) || stamp !== await coachActivity(todayKey)) {
+        setAiCoachStatus('idle');
+        return;
+      }
+      saveCoach(stamp, result);
       setAiCoachResult(result);
       setAiCoachStatus('success');
     } catch (error) {
@@ -524,7 +577,10 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
       undefined,
       todayInProgressWorkouts.length > 0 || selectedWorkoutKind !== 'planned',
       selectedWorkoutKind,
-      toWorkoutRecommendationSnapshot(dailyRecommendation),
+      applyPreview && preview.length && selectedWorkoutKind === 'planned' && dailyRecommendation
+        ? { ...toWorkoutRecommendationSnapshot(dailyRecommendation)!,
+            exerciseTargets: preview.filter(p => !p.omit).map(p => p.accepted) }
+        : toWorkoutRecommendationSnapshot(dailyRecommendation),
     );
   }
 
@@ -591,15 +647,15 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
                 {activeRoutineName ?? t(locale, 'noActiveRoutine')}
               </h2>
             </div>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#E8F3F3] text-accent-dark">
-              <Dumbbell aria-hidden="true" size={23} />
-            </div>
+            <button type="button" onClick={onCalendar} className="min-h-11 shrink-0 rounded-xl bg-[#E8F3F3] px-3 text-xs font-bold text-accent-dark">
+              {locale === 'ko' ? '14일 계획' : '14-day plan'}
+            </button>
           </div>
 
           <div className="rounded-2xl border border-[#2EC4B6]/20 bg-[#E8F3F3] px-4 py-3.5 text-sg-label shadow-sm">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-black uppercase tracking-wide text-sg-brand-strong">{t(locale, 'todayRecommendation')}</p>
-              {selectedRoutineDay?.intensityPhase && (
+              {selectedRoutineDay?.intensityPhase && (inProgressSession || selectedRoutineDay.id === todayRoutineDay?.id) && (
                 <span className={`rounded-full px-2 py-0.5 text-[10px] font-black tracking-wide ${
                   selectedRoutineDay.intensityPhase === 'hypertrophy'
                     ? 'bg-[#2EC4B6]/15 text-[#159A91]'
@@ -625,7 +681,9 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
             </p>
             {dailyRecommendation ? (
               <p className="mt-2 text-sm font-semibold leading-5 text-sg-secondary-label">
-                {dailyRecommendationReasonLabel(dailyRecommendation.reason, locale)}
+                {forecast[0] && forecast[0].why !== 'schedule'
+                  ? explanations[forecast[0].why][locale === 'ko' ? 0 : 1]
+                  : dailyRecommendationReasonLabel(dailyRecommendation.reason, locale)}
               </p>
             ) : null}
             {recoveryWarning ? (
@@ -758,6 +816,18 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
             </button>
           ) : null}
 
+          {routineDays.length > 0 && selectedWorkoutKind === 'planned' && (
+            <select className="min-h-11 w-full rounded-xl border border-sg-separator bg-sg-surface px-3 text-sm"
+              aria-label={locale === 'ko' ? '오늘 운동 선택' : 'Choose today’s workout'}
+              value={selectedRoutineDayId ?? ''} onChange={e => {
+                setApplyPreview(false);
+                setPreview([]);
+                setSelectedRoutineDayId(e.target.value || undefined);
+              }}>
+              <option value="" disabled>{locale === 'ko' ? '직접 운동 선택' : 'Select a workout'}</option>
+              {routineDays.map(d => <option key={d.id} value={d.id}>{getRoutineDayDisplayName(d, locale)}</option>)}
+            </select>
+          )}
           <IOSSegmentedControl
             value={selectedWorkoutKind}
             onChange={setSelectedWorkoutKind}
@@ -775,13 +845,13 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
                 {locale === 'ko' ? '선택한 루틴' : 'Selected routine'}
               </p>
               <p className="mt-0.5 truncate text-sm font-black text-[#1C1C1E]">{selectedRoutineDayLabel}</p>
-              <p className="mt-0.5 text-xs font-semibold text-[#6E6E73]">
-                {locale === 'ko'
-                  ? '다른 루틴 데이는 루틴 탭에서 선택해 시작할 수 있습니다.'
-                  : 'Use Routines to start a different routine day.'}
-              </p>
+
             </div>
           ) : null}
+
+          {selectedWorkoutKind === 'planned' && !inProgressSession && (
+            <SessionPreview rows={preview} locale={locale} apply={applyPreview} onChange={setApplyPreview} />
+          )}
 
           {selectedWorkoutKind === 'planned' && recentRoutineWorkouts.length > 0 ? (
             <div className="rounded-2xl bg-[#F2F2F7] px-3 py-3">
@@ -815,11 +885,13 @@ export function TodayPage({ refreshKey, onStartWorkout }: TodayPageProps) {
       <footer className="shrink-0 pt-1">
         <button
           type="button"
+          disabled={isTodayRestDay && selectedWorkoutKind === 'planned' && !selectedRoutineDayId && !matchingInProgressWorkout}
           onClick={handleStartSelectedWorkout}
           className="ios-button-primary flex min-h-14 w-full items-center justify-center gap-2 px-4 text-lg"
         >
           <Play aria-hidden="true" size={20} />
-          <span>{workoutRecordLabel}</span>
+          <span>{isTodayRestDay && selectedWorkoutKind === 'planned' && !selectedRoutineDayId && !matchingInProgressWorkout
+            ? (locale === 'ko' ? '휴식일 · 운동하려면 루틴 선택' : 'Rest day · Choose a routine to train') : workoutRecordLabel}</span>
         </button>
       </footer>
       {showDeloadToast && (
