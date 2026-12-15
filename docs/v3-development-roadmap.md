@@ -615,3 +615,9 @@ SetGo v3는 다음 조건을 만족할 때 완료로 본다.
 - `npm run test` (Vitest, 140 passing), `npm run build`, and `npm run test:e2e` all pass.
 - New `npm run test:viewport` (`scripts/viewport-smoke.mjs`) walks all five tabs at 375 / 390 / 427-class widths and asserts no horizontal overflow and no console errors. All widths pass.
 - Still pending: physical iPhone Safari UAT (safe-area, keyboard, Home Screen PWA, background notification delivery).
+
+### 2026-12-15 · Today AI review
+
+- A compatible Worker can choose a local, validated same-session adjustment or registered maintenance routine. Only Today changes the temporary selection. The existing Start button creates the workout.
+- Preserve v1 summaries, original routine templates and workout completion. Do not apply stale, ambiguous or higher-load candidates. Recheck the activity, schedule and target snapshot at start.
+- Regression coverage includes restore, cached coaching, target values, incomplete sets, and 375/390/427px phone widths.

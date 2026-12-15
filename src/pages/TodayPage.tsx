@@ -1,3 +1,7 @@
+import { useRef } from 'react';
+import { CoachChoice } from '../components/CoachChoice';
+import { loadReview } from '../db/coachReview';
+import { describeOption, type Review } from '../domain/coachReview';
 import { useTodayKey } from '../utils/useTodayKey';
 import { coachActivity } from '../db/coachActivity';
 import { readCoach, saveCoach } from '../domain/coachCache';
@@ -204,6 +208,35 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
   const [forecast, setForecast] = useState<Suggestion[]>([]);
   const [preview, setPreview] = useState<Preview>([]);
   const [applyPreview, setApplyPreview] = useState(false);
+  const [review, setReview] = useState<Review>();
+  const [acceptedKey, setAcceptedKey] = useState<string>();
+  const [reviewStale, setReviewStale] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const generation = useRef(0);
+  const canReview = selectedWorkoutKind === 'planned' && !todayInProgressWorkouts.length &&
+    !inProgressSession && !!selectedRoutineDayId && selectedRoutineDayId === todayRoutineDay?.id &&
+    dailyRecommendation?.kind === 'routine' && !applyPreview;
+  useEffect(() => {
+    const current = ++generation.current;
+    setAcceptedKey(undefined);
+    setReview(undefined);
+    setAiCoachStatus(state => state === 'loading' ? 'idle' : state);
+    setReviewStale(Boolean(aiCoachResult?.review && !canReview));
+    if (aiCoachResult?.review && canReview && selectedRoutineDayId) {
+      void loadReview(todayKey, selectedRoutineDayId, false, locale).then(fresh => {
+        if (current !== generation.current) return;
+        if (fresh && fresh.key === aiCoachResult.review?.key) setReview(fresh);
+        else setReviewStale(true);
+      }).catch(() => { if (current === generation.current) setReviewStale(true); });
+    }
+    return () => { generation.current++; };
+  }, [aiCoachResult, canReview, selectedRoutineDayId, todayKey, locale, refreshKey, reloadKey, selectedWorkoutKind, applyPreview]);
+  const choice = canReview && review?.baseline.day.id === selectedRoutineDayId
+    ? review?.choices.find(o => o.id !== 'original' && o.id === aiCoachResult?.review?.candidateId) : undefined;
+  const accepted = acceptedKey && acceptedKey === review?.key ? choice : undefined;
+  const visibleNames = accepted ? accepted.items.map(i => i.name) : plannedExerciseNames;
+  const visibleDay = accepted?.day ?? routineDays.find(d => d.id === selectedRoutineDayId);
+
   useEffect(() => {
     let cancelled = false;
     setAiCoachResult(undefined);
@@ -421,7 +454,7 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
   const activeRoutineName = activeRoutine?.name;
   const routinePlanPrefix = getRoutinePlanPrefix(activeRoutine, locale);
   const selectedRoutineDayLabel = selectedKindLabel
-    ?? getRoutineDayDisplayName(selectedRoutineDay ?? todayRoutineDay, locale)
+    ?? getRoutineDayDisplayName(visibleDay ?? todayRoutineDay, locale)
     ?? t(locale, 'freeWorkout');
   const planLabel = inProgressSession
     ? `${routinePlanPrefix ?? t(locale, 'routine')}: ${selectedRoutineDayLabel}`
@@ -430,7 +463,7 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
       : isTodayRestDay
         ? t(locale, 'restDay')
         : getRoutineDayDisplayName(todayRoutineDay, locale) ?? t(locale, 'noRoutineDayPlanned');
-  const displayedPlanLabel = activeRoutine ? planLabel : dailyRecommendation?.label ?? t(locale, 'freeWorkout');
+  const displayedPlanLabel = accepted?.day.name ?? (activeRoutine ? planLabel : dailyRecommendation?.label ?? t(locale, 'freeWorkout'));
   const matchingInProgressWorkout = todayInProgressWorkouts.find((summary) => {
     if (selectedWorkoutKind === 'running') return summary.session.entryKind === 'running';
     if (selectedWorkoutKind === 'free') return summary.session.entryKind === 'free';
@@ -446,7 +479,7 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
     : locale === 'ko' ? `${selectedWorkoutLabel} 시작` : `Start ${selectedWorkoutLabel}`;
   const shouldShowDeloadRecommendation = Boolean(
     deloadRecommendation
-    && preview.length && !inProgressSession
+    && !accepted && preview.length && !inProgressSession
     && selectedWorkoutKind === 'planned'
     && selectedRoutineDay
     && selectedRoutineDay.intensityPhase !== 'deload',
@@ -480,6 +513,7 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
       return;
     }
 
+    const current = ++generation.current;
     setAiCoachStatus('loading');
     setAiCoachError(undefined);
     try {
@@ -492,7 +526,15 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
         db.cardioRecords.toArray(),
       ]);
       const stats = buildStats(sessions, workoutExercises, workoutSets, exercises, locale, cardioRecords, 7);
+      const options = canReview && selectedRoutineDayId
+        ? await loadReview(todayKey, selectedRoutineDayId, false, locale).catch(() => undefined) : undefined;
+      if (current !== generation.current) return;
       const result = await requestAiCoach(endpoint, {
+        ...(options ? {
+          reviewVersion: 2 as const, requestId: crypto.randomUUID(),
+          baseline: describeOption(options.baseline), alreadyAdjusted:applyPreview,
+          candidates:[...options.choices.map(describeOption),{candidateId:'rest',kind:'rest'}],
+        } : {}),
         locale,
         today: formatDateKey(new Date()),
         activeRoutineName,
@@ -541,14 +583,18 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
           reasons: deloadRecommendation.reasons,
         } : undefined,
       });
+      if (current !== generation.current) return;
       if (todayKey !== formatDateKey(new Date()) || stamp !== await coachActivity(todayKey)) {
         setAiCoachStatus('idle');
         return;
       }
+      if (current !== generation.current) return;
+      if (result.review && options) result.review.key = options.key;
       saveCoach(stamp, result);
       setAiCoachResult(result);
       setAiCoachStatus('success');
     } catch (error) {
+      if (current !== generation.current) return;
       setAiCoachError(locale === 'ko'
         ? '코칭을 불러오지 못했습니다. 연결 설정을 확인하고 다시 시도해 주세요.'
         : 'Could not load coaching. Check your connection settings and try again.');
@@ -556,7 +602,28 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
     }
   }
 
-  function handleStartSelectedWorkout() {
+  async function handleStartSelectedWorkout() {
+    if (starting) return;
+    if (accepted && review && selectedRoutineDayId && dailyRecommendation) {
+      const current = generation.current;
+      setStarting(true);
+      try {
+        const fresh = await loadReview(todayKey, selectedRoutineDayId, false, locale);
+        if (current !== generation.current) return;
+        if (todayKey !== formatDateKey(new Date()) || fresh?.key !== review.key) throw new Error('Stale review');
+        onStartWorkout(accepted.day.id, undefined, false, 'planned', {
+          ...toWorkoutRecommendationSnapshot(dailyRecommendation)!,
+          routineDayId:accepted.day.id, label:accepted.day.name,
+          exerciseTargets:accepted.items.map(i=>i.target),
+        });
+      } catch {
+        setAcceptedKey(undefined);
+        setReview(undefined);
+        setAiCoachError(locale === 'ko' ? '계획을 다시 확인한 후 코칭을 요청해 주세요.' : 'Review your plan and request coaching again.');
+        setReviewStale(true);
+      } finally { setStarting(false); }
+      return;
+    }
     if (matchingInProgressWorkout) {
       onStartWorkout(matchingInProgressWorkout.session.routineDayId, matchingInProgressWorkout.session.id);
       return;
@@ -654,22 +721,22 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
 
           <div className="rounded-2xl border border-[#2EC4B6]/20 bg-[#E8F3F3] px-4 py-3.5 text-sg-label shadow-sm">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-black uppercase tracking-wide text-sg-brand-strong">{t(locale, 'todayRecommendation')}</p>
-              {selectedRoutineDay?.intensityPhase && (inProgressSession || selectedRoutineDay.id === todayRoutineDay?.id) && (
+              <p className="text-xs font-black uppercase tracking-wide text-sg-brand-strong">{accepted ? (locale === 'ko' ? '오늘 선택' : 'Selected today') : t(locale, 'todayRecommendation')}</p>
+              {visibleDay?.intensityPhase && (accepted || inProgressSession || visibleDay.id === todayRoutineDay?.id) && (
                 <span className={`rounded-full px-2 py-0.5 text-[10px] font-black tracking-wide ${
-                  selectedRoutineDay.intensityPhase === 'hypertrophy'
+                  visibleDay.intensityPhase === 'hypertrophy'
                     ? 'bg-[#2EC4B6]/15 text-[#159A91]'
-                    : selectedRoutineDay.intensityPhase === 'maintenance'
+                    : visibleDay.intensityPhase === 'maintenance'
                       ? 'bg-[#34C759]/15 text-[#24963E]'
-                      : selectedRoutineDay.intensityPhase === 'deload'
+                      : visibleDay.intensityPhase === 'deload'
                         ? 'bg-[#FF9500]/15 text-[#B25E00]'
                         : 'bg-[#007AFF]/15 text-[#0051A8]'
                 }`}>
-                  {selectedRoutineDay.intensityPhase === 'hypertrophy'
+                  {visibleDay.intensityPhase === 'hypertrophy'
                     ? (locale === 'ko' ? '강 / 근성장' : 'Heavy / Gain')
-                    : selectedRoutineDay.intensityPhase === 'maintenance'
+                    : visibleDay.intensityPhase === 'maintenance'
                       ? (locale === 'ko' ? '약 / 근유지' : 'Light / Keep')
-                      : selectedRoutineDay.intensityPhase === 'deload'
+                      : visibleDay.intensityPhase === 'deload'
                         ? (locale === 'ko' ? '회복 / 디로드' : 'Deload')
                         : (locale === 'ko' ? '유산소' : 'Cardio')}
                 </span>
@@ -681,7 +748,7 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
             </p>
             {dailyRecommendation ? (
               <p className="mt-2 text-sm font-semibold leading-5 text-sg-secondary-label">
-                {forecast[0] && forecast[0].why !== 'schedule'
+                {accepted ? (locale === 'ko' ? 'AI 조정안은 이번 운동에만 적용됩니다.' : 'These changes apply only to this workout.') : forecast[0] && forecast[0].why !== 'schedule'
                   ? explanations[forecast[0].why][locale === 'ko' ? 0 : 1]
                   : dailyRecommendationReasonLabel(dailyRecommendation.reason, locale)}
               </p>
@@ -728,16 +795,16 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
                 </div>
               </div>
             ) : null}
-            {plannedExerciseNames.length > 0 ? (
+            {visibleNames.length > 0 ? (
               <div className="mt-3 flex flex-wrap gap-1.5">
-                {plannedExerciseNames.slice(0, 4).map((exerciseName) => (
+                {visibleNames.slice(0, 4).map((exerciseName) => (
                   <span key={exerciseName} className="rounded-full bg-white/70 px-2.5 py-1 text-[11px] font-bold text-sg-secondary-label">
                     {exerciseName}
                   </span>
                 ))}
-                {plannedExerciseNames.length > 4 ? (
+                {visibleNames.length > 4 ? (
                   <span className="rounded-full bg-white/70 px-2.5 py-1 text-[11px] font-bold text-sg-secondary-label">
-                    +{plannedExerciseNames.length - 4}
+                    +{visibleNames.length - 4}
                   </span>
                 ) : null}
               </div>
@@ -771,7 +838,15 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
             loading={aiCoachStatus === 'loading'}
             error={aiCoachError}
             onRequest={handleRequestAiCoach}
+            hideRequest={!!accepted}
           />
+          {reviewStale && aiCoachResult?.review && <p className="text-xs text-sg-secondary-label">
+            {locale === 'ko' ? '이전 계획 기준입니다. 현재 계획으로 다시 생성해 주세요.' : 'Previous plan. Regenerate to review the current plan.'}
+          </p>}
+          {review && choice && aiCoachStatus !== 'loading' && (
+            <CoachChoice original={review.baseline} choice={choice} selected={!!accepted} locale={locale}
+              toggle={() => { if (!starting) setAcceptedKey(accepted ? undefined : review.key); }} />
+          )}
 
           {cardioProgressPercent < 70 ? (
             <div className="rounded-xl border border-sg-separator bg-sg-fill px-3 py-2.5">
@@ -819,7 +894,8 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
           {routineDays.length > 0 && selectedWorkoutKind === 'planned' && (
             <select className="min-h-11 w-full rounded-xl border border-sg-separator bg-sg-surface px-3 text-sm"
               aria-label={locale === 'ko' ? '오늘 운동 선택' : 'Choose today’s workout'}
-              value={selectedRoutineDayId ?? ''} onChange={e => {
+              value={visibleDay?.id ?? ''} onChange={e => {
+                setAcceptedKey(undefined);
                 setApplyPreview(false);
                 setPreview([]);
                 setSelectedRoutineDayId(e.target.value || undefined);
@@ -850,7 +926,7 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
           ) : null}
 
           {selectedWorkoutKind === 'planned' && !inProgressSession && (
-            <SessionPreview rows={preview} locale={locale} apply={applyPreview} onChange={setApplyPreview} />
+            <SessionPreview rows={accepted ? [] : preview} locale={locale} apply={applyPreview} onChange={setApplyPreview} />
           )}
 
           {selectedWorkoutKind === 'planned' && recentRoutineWorkouts.length > 0 ? (
@@ -885,7 +961,7 @@ export function TodayPage({ refreshKey, onStartWorkout, onCalendar }: TodayPageP
       <footer className="shrink-0 pt-1">
         <button
           type="button"
-          disabled={isTodayRestDay && selectedWorkoutKind === 'planned' && !selectedRoutineDayId && !matchingInProgressWorkout}
+          disabled={starting || (isTodayRestDay && selectedWorkoutKind === 'planned' && !selectedRoutineDayId && !matchingInProgressWorkout)}
           onClick={handleStartSelectedWorkout}
           className="ios-button-primary flex min-h-14 w-full items-center justify-center gap-2 px-4 text-lg"
         >

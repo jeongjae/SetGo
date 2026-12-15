@@ -69,3 +69,29 @@ it('does not send context without a configured key', async () => {
   expect((await worker.fetch(request(), {})).status).toBe(500);
   expect(fetch).not.toHaveBeenCalled();
 });
+
+const review = {
+  reviewVersion:2, requestId:'example', recommendation:{kind:'routine'},
+  candidates:[{candidateId:'maintenance',kind:'routine',targets:[{name:'Squat'}]}, {candidateId:'rest',kind:'rest'}],
+};
+const sendReview = (body=review) => worker.fetch(new Request('https://example.test/coach',{
+  method:'POST',body:JSON.stringify(body),
+}),env);
+
+it('rejects routine proposals on fixed rest days',async()=>{
+  expect((await sendReview({...review,recommendation:{kind:'rest'}})).status).toBe(400);
+});
+it.each(['maintenance','rest','unknown'])('limits v2 responses to the offered choices: %s',async candidateId=>{
+  const fetch=vi.fn().mockResolvedValue(Response.json({
+    status:'completed',model:'gemini-4-hydrogen',
+    steps:[{type:'model_output',content:[{type:'text',text:JSON.stringify({...note,candidateId,weightKg:999})}]}],
+  }));
+  vi.stubGlobal('fetch',fetch);
+  const response=await sendReview();
+  const wire=JSON.parse(fetch.mock.calls[0][1].body);
+  expect(wire.response_format.schema.properties.candidateId.enum).toEqual(['maintenance','rest']);
+  if (candidateId==='unknown') return expect(response.status).toBe(502);
+  const result=await response.json();
+  expect(result).toMatchObject({candidateId,requestId:'example',reviewVersion:2,action:candidateId==='rest'?'rest':'reduce_volume'});
+  expect(result.weightKg).toBeUndefined();
+});

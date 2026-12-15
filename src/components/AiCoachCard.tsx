@@ -25,9 +25,10 @@ type Props = {
   loading: boolean;
   error?: string;
   onRequest: () => void;
+  hideRequest?: boolean;
 };
 
-export function AiCoachCard({ locale, result, loading, error, onRequest }: Props) {
+export function AiCoachCard({ locale, result, loading, error, onRequest, hideRequest }: Props) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const ko = locale === 'ko';
@@ -83,11 +84,11 @@ export function AiCoachCard({ locale, result, loading, error, onRequest }: Props
             <ChevronDown aria-hidden size={16} className={expanded ? 'rotate-180' : ''} />
           </button>
         )}
-        <button type="button" disabled={loading} onClick={() => { setExpanded(false); onRequest(); }}
+        {!hideRequest && <button type="button" disabled={loading} onClick={() => { setExpanded(false); onRequest(); }}
           className={`flex min-h-11 items-center justify-center gap-1 rounded-lg px-3 text-xs font-bold disabled:opacity-60 ${result ? 'bg-sg-surface text-sg-ai' : 'w-full bg-sg-ai text-white'}`}>
           {result && <RefreshCw aria-hidden size={14} />}
           {loading ? (ko ? '생성 중…' : 'Generating…') : result ? (ko ? '다시 생성' : 'Regenerate') : (ko ? 'AI 코칭 받기' : 'Get AI coaching')}
-        </button>
+        </button>}
       </div>
     </section>
   );

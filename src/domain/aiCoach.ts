@@ -6,6 +6,11 @@ export type AiCoachAction = 'keep_plan' | 'reduce_volume' | 'increase_recovery' 
 export type AiCoachConfidence = 'low' | 'medium' | 'high';
 
 export type AiCoachContext = {
+  reviewVersion?: 2;
+  requestId?: string;
+  candidates?: Array<{candidateId:string; kind:string}>;
+  baseline?: object;
+  alreadyAdjusted?: boolean;
   locale: 'ko' | 'en';
   today: string;
   activeRoutineName?: string;
@@ -46,6 +51,7 @@ export type AiCoachWarning = {
 };
 
 export type AiCoachResponse = {
+  review?: {requestId:string; candidateId:string; key?:string};
   action: AiCoachAction;
   confidence: AiCoachConfidence;
   summaryKo: string;
@@ -87,6 +93,9 @@ export function parseAiCoachResponse(value: unknown): AiCoachResponse {
   }
 
   return {
+    ...(isObject(value.review) && typeof value.review.key === 'string' &&
+      typeof value.review.requestId === 'string' && typeof value.review.candidateId === 'string'
+      ? {review:{key:value.review.key,requestId:value.review.requestId,candidateId:value.review.candidateId}} : {}),
     action,
     confidence,
     summaryKo,
@@ -112,12 +121,15 @@ export function parseAiCoachResponse(value: unknown): AiCoachResponse {
 }
 
 export async function requestAiCoach(endpoint: string, context: AiCoachContext): Promise<AiCoachResponse> {
+  let body = JSON.stringify(context);
+  if (body.length > 24000) body = JSON.stringify({...context, recentTraining:[], stats:{...context.stats,analysisComment:'',nextWeekSuggestions:[]}});
+  if (body.length > 24000) throw new Error('Coach request too large');
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
     },
-    body: JSON.stringify(context),
+    body,
   });
 
   const text = await response.text();
@@ -129,5 +141,15 @@ export async function requestAiCoach(endpoint: string, context: AiCoachContext):
     throw new Error(message);
   }
 
-  return parseAiCoachResponse(parsed);
+  const note = parseAiCoachResponse(parsed);
+  delete note.review;
+  if (isObject(parsed) && parsed.reviewVersion === 2) {
+    const id = parsed.candidateId;
+    if (context.reviewVersion !== 2 || parsed.requestId !== context.requestId || !context.requestId ||
+      typeof id !== 'string' || !context.candidates?.some(o => o.candidateId === id) ||
+      note.action !== (id === 'rest' ? 'rest' : id === 'original' ? 'keep_plan' : 'reduce_volume'))
+      throw new Error('Invalid coach selection');
+    note.review = {requestId:context.requestId,candidateId:id};
+  }
+  return note;
 }
