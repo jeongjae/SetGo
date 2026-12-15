@@ -1,0 +1,75 @@
+name: Check TestFlight availability
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: SetGo iOS build number
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify Apple processing and internal group availability
+        env:
+          BUILD: ${{ inputs.build_number }}
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { sign } from 'node:crypto';
+          import { setTimeout as wait } from 'node:timers/promises';
+          const { BUILD, KEY_ID, ISSUER, PRIVATE_KEY } = process.env;
+          if (!/^[1-9][0-9]{0,3}$/.test(BUILD)) throw Error('Expected a build number');
+          const app = '/apps/6788218015';
+          const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+          async function get(path) {
+            const now = Math.floor(Date.now()/1000);
+            const msg = encode({alg:'ES256',kid:KEY_ID,typ:'JWT'}) + '.' +
+              encode({iss:ISSUER,iat:now,exp:now+180,aud:'appstoreconnect-v1'});
+            const signature = sign('sha256', Buffer.from(msg), {
+              key:PRIVATE_KEY.trim(), dsaEncoding:'ieee-p1363',
+            }).toString('base64url');
+            const response = await fetch('https://api.appstoreconnect.apple.com/v1'+path,{
+              headers:{ Authorization:'Bearer '+msg+'.'+signature },
+              redirect:'error',signal:AbortSignal.timeout(20000),
+            });
+            if (!response.ok) {
+              const err = await response.json().catch(()=>({}));
+              throw Error('Apple HTTP '+response.status+' '+(err.errors?.[0]?.code ?? ''));
+            }
+            return (await response.json()).data;
+          }
+          const groups = await get(app+'/betaGroups');
+          const group = groups.find(g=>g.attributes.isInternalGroup && g.attributes.name==='SetGo Internal Testers');
+          if (!group) throw Error('Expected internal group missing');
+          for (let attempt=0;attempt<26;attempt++) {
+            if (attempt) await wait(30000);
+            const builds = await get(app+'/builds?limit=100');
+            const build = builds.filter(b=>b.attributes.version===BUILD)
+              .sort((a,b)=>Date.parse(b.attributes.uploadedDate)-Date.parse(a.attributes.uploadedDate))[0];
+            if (!build) { console.log('Waiting for build '+BUILD); continue; }
+            const { processingState, expired } = build.attributes;
+            console.log('Build '+BUILD+' processing='+processingState);
+            if (expired || ['FAILED','INVALID'].includes(processingState)) throw Error('Build unavailable');
+            if (processingState !== 'VALID') continue;
+            const path='/builds/'+build.id;
+            const release = await get(path+'/preReleaseVersion');
+            const detail = await get(path+'/buildBetaDetail');
+            const members = await get('/betaGroups/'+group.id+'/builds?limit=100');
+            const linked = members.some(b=>b.id===build.id);
+            const state = detail.attributes.internalBuildState;
+            console.log(release.attributes.platform+' '+release.attributes.version+' ('+BUILD+') internal='+state+' linked='+linked);
+            if (release.attributes.platform !== 'IOS') throw Error('Incorrect platform');
+            if (state==='IN_BETA_TESTING' && linked) process.exit(0);
+            if (state==='MISSING_EXPORT_COMPLIANCE') throw Error('Export compliance required');
+          }
+          throw Error('Internal distribution not yet confirmed');
+          NODE
